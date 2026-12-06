@@ -18,6 +18,14 @@ pub const CHAN_1_POLYPHONIC_AFTERTOUCH: u8 = 0xA0;
 pub const CC_PREFIX: u8 = 0xB0;
 pub const CC_CHANNEL: u8 = 1;
 
+// Buttons are emitted on MIDI channel 3 (status nibble 2) as note on/off so they
+// don't collide with pads (channel 1 notes 33-59 + poly aftertouch) or dials
+// (channel 2 CC 7 and 70-79). Each decoded button index maps to a unique note:
+// note = BUTTON_NOTE_BASE + index. See README for the physical-button mapping.
+pub const BUTTON_NOTE_ON: u8 = 0x92;
+pub const BUTTON_NOTE_OFF: u8 = 0x82;
+pub const BUTTON_NOTE_BASE: u8 = 60;
+
 /// CC mapping for dials (index = dial number, value = CC number).
 pub const CC_MAPPING: [u8; 11] = [
     77, // 0 = right display, dial 4
@@ -208,6 +216,46 @@ impl MidiManager {
 
             locked_velocity_by_note.insert(note, velocity);
         };
+
+        Ok(())
+    }
+
+    /// Send a button press/release as a MIDI note on/off on channel 3.
+    ///
+    /// `index` is the decoded button index (0-41); the MIDI note number is
+    /// `BUTTON_NOTE_BASE + index`. `pressed` selects note on (velocity 127) or
+    /// note off (velocity 0). This method is edge-triggered by the caller: it
+    /// emits one message per call and does not track prior state, so it should
+    /// only be called on an actual press/release transition (see
+    /// `decoder::button_edges`).
+    pub fn send_button_note(&self, index: usize, pressed: bool) -> Result<()> {
+        let now = Local::now();
+
+        let note = BUTTON_NOTE_BASE + index as u8;
+
+        assert!(
+            note < 128,
+            "{now} | send_button_note; note out of spec- index: {index}, note: {note}",
+        );
+
+        let status = if pressed {
+            BUTTON_NOTE_ON
+        } else {
+            BUTTON_NOTE_OFF
+        };
+        let velocity = if pressed { 127 } else { 0 };
+
+        let mut midi_output_conn = self
+            .output_conn
+            .lock()
+            .ok()
+            .context("failed to lock mutex")?;
+
+        println!("{now} | send_button_note; index: {index}, note: {note}, pressed: {pressed}");
+
+        midi_output_conn
+            .send(&[status, note, velocity])
+            .context("send_button_note: failed to send note")?;
 
         Ok(())
     }
