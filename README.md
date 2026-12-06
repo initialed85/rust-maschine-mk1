@@ -35,21 +35,10 @@ done the hard part of the reverse engineering already.
 - Stretch DevEx
   - [TODO] Split device input and MIDI output into different subprocesses w/ RPC to maintain MIDI connection during hot reloads
 
-## Pre-built binaries
-
-Pre-built binaries can be found at the following URLs:
-
-- [public.initialed85.cc/rust_maschine_mk1-aarch64-apple-darwin](https://public.initialed85.cc/rust_maschine_mk1-aarch64-apple-darwin)
-- [public.initialed85.cc/rust_maschine_mk1-x86_64-apple-darwin](https://public.initialed85.cc/rust_maschine_mk1-x86_64-apple-darwin)
-- [public.initialed85.cc/rust_maschine_mk1-aarch64-unknown-linux-gnu](https://public.initialed85.cc/rust_maschine_mk1-aarch64-unknown-linux-gnu)
-- [public.initialed85.cc/rust_maschine_mk1-x86_64-unknown-linux-gnu](https://public.initialed85.cc/rust_maschine_mk1-x86_64-unknown-linux-gnu)
-- [public.initialed85.cc/rust_maschine_mk1-aarch64-unknown-linux-musl](https://public.initialed85.cc/rust_maschine_mk1-aarch64-unknown-linux-musl)
-- [public.initialed85.cc/rust_maschine_mk1-x86_64-unknown-linux-musl](https://public.initialed85.cc/rust_maschine_mk1-x86_64-unknown-linux-musl)
-
 ## Building and running
 
 ```shell
-cargo build && target/debug/rust_maschine_mk1
+cargo build --release && sudo target/debug/rust_maschine_mk1
 ```
 
 ## Usage
@@ -58,8 +47,6 @@ cargo build && target/debug/rust_maschine_mk1
 - Build + run the code
 - MIDI output named `rust-maschine-mk1-midi-out-virtual` should be created
   - I've just been using [Bespoke](https://www.bespokesynth.com/) but given it's a MIDI device, it should work with anything
-
-You can build and run the code like this
 
 ## Iterating
 

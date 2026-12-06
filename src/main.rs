@@ -3,7 +3,7 @@ use chrono::Local;
 use core::f64;
 use midir::{MidiOutput, os::unix::VirtualOutput};
 use nusb::{
-    MaybeFuture, list_devices,
+    ErrorKind, MaybeFuture, list_devices,
     transfer::{Bulk, In, Out},
 };
 use std::{
@@ -13,6 +13,71 @@ use std::{
     thread,
     time::Duration,
 };
+
+/// Guard that re-attaches a kernel driver on drop if we detached it to claim the interface.
+struct KernelDriverGuard<'a> {
+    device: &'a nusb::Device,
+    interface_number: u8,
+    did_detach: bool,
+}
+
+impl<'a> KernelDriverGuard<'a> {
+    fn new(device: &'a nusb::Device, interface_number: u8) -> Self {
+        Self {
+            device,
+            interface_number,
+            did_detach: false,
+        }
+    }
+
+    /// Detach the kernel driver if the interface is busy. Call this before set_configuration.
+    fn detach_if_busy(&mut self) -> Result<()> {
+        // Try a dummy operation to check if the interface is busy
+        // We can't easily check without trying, so we'll detach proactively on Linux
+        #[cfg(target_os = "linux")]
+        {
+            match self.device.detach_kernel_driver(self.interface_number) {
+                Ok(()) => {
+                    eprintln!(
+                        "Detached kernel driver from interface {}",
+                        self.interface_number
+                    );
+                    self.did_detach = true;
+                }
+                Err(e) if e.kind() == ErrorKind::NotFound => {
+                    // No kernel driver attached, that's fine
+                }
+                Err(_) => {
+                    // Other errors - might not be a kernel driver issue
+                    // Swallow and let the subsequent operations try
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Claim the interface after detaching kernel driver if needed.
+    fn claim(&mut self) -> Result<nusb::Interface> {
+        self.device
+            .claim_interface(self.interface_number)
+            .wait()
+            .context("failed to claim interface")
+    }
+}
+
+impl<'a> Drop for KernelDriverGuard<'a> {
+    fn drop(&mut self) {
+        if self.did_detach {
+            eprintln!(
+                "Re-attaching kernel driver to interface {}...",
+                self.interface_number
+            );
+            if let Err(e) = self.device.attach_kernel_driver(self.interface_number) {
+                eprintln!("Warning: failed to re-attach kernel driver: {:?}", e);
+            }
+        }
+    }
+}
 
 const MASCHINE_MK1_VID: u16 = 0x17cc;
 const MASCHINE_MK1_PID: u16 = 0x0808;
@@ -277,15 +342,17 @@ fn main() -> Result<()> {
     // now try to talk to it
     //
 
+    let mut kernel_guard = KernelDriverGuard::new(&device, 0);
+
+    // Detach kernel driver before changing configuration (needed on Linux)
+    kernel_guard.detach_if_busy()?;
+
     device
         .set_configuration(1)
         .wait()
         .context("failed to set configuration")?;
 
-    let claimed_interface = device
-        .claim_interface(0)
-        .wait()
-        .context("failed to claim interface")?;
+    let claimed_interface = kernel_guard.claim()?;
 
     claimed_interface
         .set_alt_setting(1)
