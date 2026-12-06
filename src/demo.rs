@@ -25,6 +25,9 @@ const GROUP_BUTTONS: [leds::Button; 8] = [
     leds::Button::GroupH,
 ];
 
+/// Stored luminance of a lit (white) pixel on the real panel.
+const LIT: u8 = 0x1F;
+
 /// Run the demo until the device throws an error (the thread then ends and
 /// `main`'s supervision loop notices).
 pub fn run(control: Arc<Mutex<EndpointWrite<Bulk>>>, mut display_writer: EndpointWrite<Bulk>) {
@@ -46,8 +49,11 @@ pub fn run(control: Arc<Mutex<EndpointWrite<Bulk>>>, mut display_writer: Endpoin
     }
 
     let mut leds = leds::LedController::new();
-    // Brighter-than-default backlight so the LCDs are easy to check.
-    leds.set_display_backlight(0xFF);
+    // Backlight (LED slot 58) is camera-visible glare: 0xFF (the old demo
+    // default) washes the LCDs out on a webcam. See `backlight_from_env`.
+    let backlight = backlight_from_env();
+    leds.set_display_backlight(backlight);
+    println!("backlight slot 58 = {backlight:#04x} (MASCHINE_BACKLIGHT to change)");
     if let Err(err) = flush_leds(&mut leds, &control) {
         eprintln!("demo: initial LED flush failed: {:?}", err);
         return;
@@ -81,9 +87,9 @@ pub fn run(control: Arc<Mutex<EndpointWrite<Bulk>>>, mut display_writer: Endpoin
         //
 
         displays[0].black();
-        draw_rect_outline(&mut displays[0], 4, 4, 247, 56, 0);
+        draw_rect_outline(&mut displays[0], 4, 4, 247, 56, LIT);
         let block_x = 8 + ((tick * 4) % (display::DISPLAY_WIDTH as u64 - 40)) as usize;
-        fill_rect(&mut displays[0], block_x, 20, 24, 24, 0);
+        fill_rect(&mut displays[0], block_x, 20, 24, 24, LIT);
 
         //
         // Display 1: a bar sweeping top to bottom
@@ -91,7 +97,7 @@ pub fn run(control: Arc<Mutex<EndpointWrite<Bulk>>>, mut display_writer: Endpoin
 
         displays[1].black();
         let bar_y = ((tick * 4) % (display::DISPLAY_HEIGHT as u64 - 12)) as usize;
-        fill_rect(&mut displays[1], 0, bar_y, display::DISPLAY_WIDTH, 8, 0);
+        fill_rect(&mut displays[1], 0, bar_y, display::DISPLAY_WIDTH, 8, LIT);
 
         for (index, disp) in displays.iter_mut().enumerate() {
             if let Err(err) =
@@ -104,6 +110,84 @@ pub fn run(control: Arc<Mutex<EndpointWrite<Bulk>>>, mut display_writer: Endpoin
 
         std::thread::sleep(TICK);
     }
+}
+
+/// Backlight (LED slot 58) from `MASCHINE_BACKLIGHT` (hex `0x..` ok,
+/// decimal ok), defaulting to cabl's 0x5C. Remember sudo strips the
+/// environment: use `sudo MASCHINE_BACKLIGHT=0x10 ./binary`, not
+/// `MASCHINE_BACKLIGHT=0x10 sudo ./binary`.
+pub fn backlight_from_env() -> u8 {
+    std::env::var("MASCHINE_BACKLIGHT")
+        .ok()
+        .and_then(|value| {
+            let trimmed = value.trim();
+            let hex = trimmed
+                .strip_prefix("0x")
+                .or_else(|| trimmed.strip_prefix("0X"));
+            match hex {
+                Some(rest) => u8::from_str_radix(rest, 16).ok(),
+                None => trimmed.parse::<u8>().ok(),
+            }
+        })
+        .unwrap_or(0x5C)
+}
+
+/// Polarity/luminance/orientation probe for `--display-probe`: each display
+/// gets three vertical bands, left to right — display 0 dark|mid|lit,
+/// display 1 lit|mid|dark. One hold settles four questions at once: whether
+/// frame data reaches the controller, which stored value lights a pixel,
+/// whether mid values render as grey, and whether the two panels share an
+/// orientation (no per-display mirror).
+pub fn probe(
+    control: Arc<Mutex<EndpointWrite<Bulk>>>,
+    mut display_writer: EndpointWrite<Bulk>,
+) -> std::io::Result<()> {
+    let backlight = backlight_from_env();
+    {
+        let mut leds = leds::LedController::new();
+        leds.set_display_backlight(backlight);
+        flush_leds(&mut leds, &control)?;
+    }
+
+    for index in 0..=1u8 {
+        display::init_display(&mut display_writer, index)?;
+    }
+
+    let third = display::DISPLAY_WIDTH / 3;
+    let mut bands0 = display::Display::new();
+    let mut bands1 = display::Display::new();
+    for y in 0..display::DISPLAY_HEIGHT {
+        for x in 0..display::DISPLAY_WIDTH {
+            let band = if x < third {
+                0
+            } else if x < 2 * third {
+                16
+            } else {
+                LIT
+            };
+            bands0.set_pixel(x, y, band);
+            bands1.set_pixel(
+                x,
+                y,
+                if x < third {
+                    LIT
+                } else if x < 2 * third {
+                    16
+                } else {
+                    0
+                },
+            );
+        }
+    }
+
+    display::send_frame(&mut display_writer, 0, bands0.framebuffer())?;
+    display::send_frame(&mut display_writer, 1, bands1.framebuffer())?;
+
+    println!(
+        "probe: backlight {backlight:#04x}, display0 = dark|mid|lit left->right, display1 = lit|mid|dark; holding 15s"
+    );
+    std::thread::sleep(Duration::from_secs(15));
+    Ok(())
 }
 
 fn flush_leds(

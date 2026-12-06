@@ -7,10 +7,13 @@
 //! pixels, 170 bytes per row, 10880 bytes per framebuffer, sent as 22 chunks
 //! (502 + 20×502 + 338) to the display endpoint (0x08).
 //!
-//! Pixels are packed 5 bits each, 3 pixels per 2 bytes, *inverted*: a set
-//! bit is dark and a clear bit is lit, so cabl's `black()` fills 0xFF and
-//! `white()` fills 0x00. [`Display::set_pixel`] takes that stored (inverted)
-//! 5-bit value directly.
+//! Pixels are packed 5 bits each, 3 pixels per 2 bytes, *non-inverted* on
+//! the real panel: a set bit is lit and a clear bit is dark, so black fills
+//! 0x00 and white fills 0xFF. (cabl's `GDisplayMaschineMK1` inverts —
+//! black `fill(0xFF)` — but the hardware probe of 2026-12-06, a close-up
+//! webcam of a stored 0x00/0xFF split, rendered 0x00 dark and 0xFF lit,
+//! the opposite way round.) [`Display::set_pixel`] takes that stored
+//! 5-bit luminance directly: 0 = dark, 31 = lit.
 
 use std::io::Write;
 use std::thread;
@@ -36,10 +39,10 @@ pub struct Display {
 }
 
 impl Display {
-    /// New display in cabl's post-init state: black (`fill(0xFF)`).
+    /// New display in the post-init state: black (all pixels dark).
     pub fn new() -> Self {
         Self {
-            framebuffer: [0xFF; DISPLAY_SIZE],
+            framebuffer: [0x00; DISPLAY_SIZE],
         }
     }
 
@@ -48,20 +51,20 @@ impl Display {
         self.framebuffer.fill(value);
     }
 
-    /// Black screen (cabl `black()` = `fill(0xFF)`).
+    /// Black screen (every pixel dark, stored 0).
     pub fn black(&mut self) {
-        self.fill(0xFF);
-    }
-
-    /// White screen (cabl `white()` = `fill(0x00)`).
-    #[allow(dead_code)] // API for future callers; the demo only uses set_pixel
-    pub fn white(&mut self) {
         self.fill(0x00);
     }
 
-    /// Set one pixel to a raw *inverted* 5-bit stored value: 0 = fully lit
-    /// (white), 31 = dark (black). Only the pixel's 5 bits are touched —
-    /// neighbouring pixels in the same 2-byte group are preserved.
+    /// White screen (every pixel lit, stored 31 in each 5-bit group).
+    #[allow(dead_code)] // API for future callers; the demo only uses set_pixel
+    pub fn white(&mut self) {
+        self.fill(0xFF);
+    }
+
+    /// Set one pixel to a raw 5-bit luminance: 0 = dark (black), 31 = lit
+    /// (white). Only the pixel's 5 bits are touched — neighbouring pixels in
+    /// the same 2-byte group are preserved.
     ///
     /// Out-of-range coordinates are ignored, like cabl's `setPixel`.
     pub fn set_pixel(&mut self, x: usize, y: usize, stored: u8) {
@@ -90,8 +93,8 @@ impl Display {
         }
     }
 
-    /// Read one pixel back as its raw inverted 5-bit stored value
-    /// (0 = fully lit, 31 = dark). Out-of-range reads return 0.
+    /// Read one pixel back as its raw 5-bit luminance (0 = dark, 31 = lit).
+    /// Out-of-range reads return 0.
     #[allow(dead_code)] // API for future callers; exercised by the tests
     pub fn pixel(&self, x: usize, y: usize) -> u8 {
         if x >= DISPLAY_WIDTH || y >= DISPLAY_HEIGHT {
@@ -228,7 +231,7 @@ mod tests {
     #[test]
     fn new_display_is_black() {
         let display = Display::new();
-        assert!(display.framebuffer().iter().all(|&b| b == 0xFF));
+        assert!(display.framebuffer().iter().all(|&b| b == 0x00));
     }
 
     #[test]
@@ -267,26 +270,26 @@ mod tests {
         display.set_pixel(DISPLAY_WIDTH, 0, 0);
         display.set_pixel(0, DISPLAY_HEIGHT, 0);
         display.set_pixel(usize::MAX, usize::MAX, 0);
-        assert!(display.framebuffer().iter().all(|&b| b == 0xFF));
+        assert!(display.framebuffer().iter().all(|&b| b == 0x00));
         assert_eq!(display.pixel(DISPLAY_WIDTH, 0), 0);
     }
 
     #[test]
-    fn white_pixel_on_black_matches_cabl_bit_layout() {
-        // cabl stores inverted values: 0 = lit. Drawing white (stored 0)
-        // must clear the pixel's bits, matching cabl's read-modify-write on
-        // a fresh 0xFF canvas.
+    fn white_pixel_on_black_canvas_sets_bits() {
+        // Real-panel polarity: lit = set bits. Drawing white (stored 31)
+        // on a fresh 0x00 canvas must set the pixel's bits across the
+        // three bit layouts, and leave the one true padding bit clear.
         let mut display = Display::new();
-        display.set_pixel(0, 0, 0); // case 0: bits 7:3 of byte 0
-        display.set_pixel(1, 0, 0); // case 1: bits 2:0 of byte 0 + 7:6 of byte 1
-        display.set_pixel(2, 0, 0); // case 2: bits 4:0 of byte 1
-        assert_eq!(display.framebuffer()[0] & 0xF8, 0x00);
-        assert_eq!(display.framebuffer()[1] & 0xC0, 0x00);
-        assert_eq!(display.framebuffer()[1] & 0x1F, 0x00);
-        // byte0 bits 2:0 now hold pixel 1's top bits (written white = 0);
-        // the only true padding bit, byte1 bit 5, keeps the canvas default.
-        assert_eq!(display.framebuffer()[0] & 0x07, 0x00);
-        assert_eq!(display.framebuffer()[1] & 0x20, 0x20);
+        display.set_pixel(0, 0, 31); // case 0: bits 7:3 of byte 0
+        display.set_pixel(1, 0, 31); // case 1: bits 2:0 of byte 0 + 7:6 of byte 1
+        display.set_pixel(2, 0, 31); // case 2: bits 4:0 of byte 1
+        assert_eq!(display.framebuffer()[0], 0xFF);
+        // byte 1: pixel 1's bottom bits (0xC0) | pixel 2 (0x1F); bit 5 is
+        // padding and was never written, so it stays clear on a 0x00 canvas.
+        assert_eq!(display.framebuffer()[1], 0xDF);
+        assert_eq!(display.pixel(0, 0), 31);
+        assert_eq!(display.pixel(1, 0), 31);
+        assert_eq!(display.pixel(2, 0), 31);
     }
 
     #[test]

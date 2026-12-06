@@ -19,6 +19,7 @@ use usb::{find_and_open_device, setup_device};
 
 fn main() -> Result<()> {
     let test_hardware = std::env::args().any(|arg| arg == "--test-hardware");
+    let display_probe = std::env::args().any(|arg| arg == "--display-probe");
 
     // a minor starting at A0
     // i = pad = delta
@@ -65,32 +66,40 @@ fn main() -> Result<()> {
 
     let control_writer = Arc::new(Mutex::new(endpoints.control_writer));
 
+    // The probe runs *without* the heartbeat: cabl sends
+    // {0x0B, 0xFF, 0x02, 0x05} once, after display init. If the 10 ms beat
+    // resets the display controller, the probe only shows content when the
+    // beat is absent.
     let heartbeat_control = Arc::clone(&control_writer);
-    let control_writer_thread = thread::spawn(move || -> Result<()> {
-        loop {
-            let buf = [0x0B, 0xFF, 0x02, 0x05];
+    let control_writer_thread = if display_probe {
+        None
+    } else {
+        Some(thread::spawn(move || -> Result<()> {
+            loop {
+                let buf = [0x0B, 0xFF, 0x02, 0x05];
 
-            let mut writer = heartbeat_control
-                .lock()
-                .unwrap_or_else(|err| err.into_inner());
-            match writer.write_all(&buf) {
-                Ok(()) => {
-                    // nusb buffers small writes into 512-byte transfers;
-                    // without this flush the heartbeat would never reach
-                    // the device.
-                    if let Err(err) = writer.flush() {
+                let mut writer = heartbeat_control
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner());
+                match writer.write_all(&buf) {
+                    Ok(()) => {
+                        // nusb buffers small writes into 512-byte transfers;
+                        // without this flush the heartbeat would never reach
+                        // the device.
+                        if let Err(err) = writer.flush() {
+                            println!("control_writer; err: {:?}", err)
+                        }
+                    }
+                    Err(err) => {
                         println!("control_writer; err: {:?}", err)
                     }
                 }
-                Err(err) => {
-                    println!("control_writer; err: {:?}", err)
-                }
-            }
-            drop(writer);
+                drop(writer);
 
-            thread::sleep(Duration::from_millis(10));
-        }
-    });
+                thread::sleep(Duration::from_millis(10));
+            }
+        }))
+    };
 
     //
     // spawn buttons and dials reader thread
@@ -188,6 +197,15 @@ fn main() -> Result<()> {
     });
 
     //
+    // optional one-shot display polarity probe (holds 15s, then exits)
+    //
+
+    if display_probe {
+        demo::probe(Arc::clone(&control_writer), endpoints.display_writer)?;
+        return Ok(());
+    }
+
+    //
     // optional --test-hardware demo thread (LEDs + LCDs)
     //
 
@@ -207,11 +225,10 @@ fn main() -> Result<()> {
     loop {
         thread::sleep(Duration::from_millis(1000));
 
-        if control_writer_thread.is_finished() {
-            return Err(anyhow!(
-                "control writer thread finished: {:?}",
-                control_writer_thread.join()
-            ));
+        if let Some(handle) = control_writer_thread.as_ref() {
+            if handle.is_finished() {
+                return Err(anyhow!("control writer thread finished"));
+            }
         }
 
         if buttons_and_dials_reader_thread.is_finished() {

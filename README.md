@@ -62,8 +62,12 @@ interface as the input:
   headers to the control endpoint (`0x01`); unchanged groups are skipped.
   Slot 58 is the display backlight (cabl's default is `0x5C`).
 - **Displays** (`src/display.rs`): two 10880-byte framebuffers (255×64,
-  5 bits per pixel, 3 pixels per 2 bytes, *inverted* — `0xFF` is black,
-  `0x00` is white). cabl's `initDisplay` register sequence and `sendFrame`
+  5 bits per pixel, 3 pixels per 2 bytes). Pixels are *not* inverted on the
+  real panel: stored `0x1F` (all bits set) is lit, `0` is dark. (cabl's
+  `GDisplayMaschineMK1` inverts the other way round; a close-up webcam probe
+  of a stored 0x00/0xFF split on 2026-12-06 rendered 0x00 dark, so cabl's
+  convention appears to be wrong for the hardware and ours follows the
+  panel.) cabl's `initDisplay` register sequence and `sendFrame`
   22-chunk framing are ported over and written to the display endpoint
   (`0x08`).
 
@@ -76,6 +80,19 @@ sudo target/release/rust_maschine_mk1 --test-hardware
 That runs the normal bridge plus a demo loop: a four-pad chase window on the
 pad LEDs, the group buttons rotating, a block sweeping across display 0 and
 a bar sweeping down display 1.
+
+Two knobs help when verifying on hardware:
+
+- `MASCHINE_BACKLIGHT` (hex `0x..` or decimal, default cabl's `0x5C`) sets
+  LED slot 58, the display backlight. Remember `sudo VAR=val ./binary`, not
+  `VAR=val sudo ./binary` — sudo strips the environment.
+- `--display-probe` pushes static test bands (each display dark|mid|lit,
+  then mirrored) and holds them for 15 s, without the heartbeat, for
+  camera checks. The "dark" pixels are not black: the backlight glows
+  through them, so from far away both displays clip to a uniform white slab
+  on a webcam. Get close to one panel at a time and auto-exposure is happy.
+  (The GNOME camera util's preview is mirrored; frames captured straight
+  from `/dev/videoN` are not.)
 
 One gotcha worth knowing: the control-endpoint heartbeat (`{0x0B, 0xFF, 0x02,
 0x05}` every 10 ms) needs an explicit `flush()` — nusb buffers small writes
