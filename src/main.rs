@@ -67,6 +67,24 @@ fn main() -> Result<()> {
 
     let control_writer = Arc::new(Mutex::new(endpoints.control_writer));
 
+    //
+    // LED state mirroring (plain bridge mode only): pad pressure and the
+    // button bitmap level drive the LEDs. --test-hardware's demo owns the
+    // LEDs and --display-probe leaves them alone, so neither mirrors.
+    //
+
+    let mirror_leds = !test_hardware && !display_probe;
+    let leds = Arc::new(Mutex::new(leds::LedController::new()));
+    if mirror_leds {
+        leds.lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .set_display_backlight(demo::backlight_from_env());
+    }
+    let leds_for_buttons = Arc::clone(&leds);
+    let leds_for_pads = Arc::clone(&leds);
+    let control_for_buttons = Arc::clone(&control_writer);
+    let control_for_pads = Arc::clone(&control_writer);
+
     // The probe runs *without* the heartbeat: cabl sends
     // {0x0B, 0xFF, 0x02, 0x05} once, after display init. If the 10 ms beat
     // resets the display controller, the probe only shows content when the
@@ -158,6 +176,19 @@ fn main() -> Result<()> {
                                 }
                             }
                             last_buttons = buttons;
+
+                            if mirror_leds {
+                                let mut led_guard = leds_for_buttons
+                                    .lock()
+                                    .unwrap_or_else(|err| err.into_inner());
+                                leds::mirror_buttons(&mut led_guard, &buttons);
+                                let mut writer = control_for_buttons
+                                    .lock()
+                                    .unwrap_or_else(|err| err.into_inner());
+                                if let Err(err) = led_guard.flush(&mut *writer) {
+                                    return Err(anyhow!("LED flush failed: {err:?}"));
+                                }
+                            }
                         }
                     }
 
@@ -202,10 +233,22 @@ fn main() -> Result<()> {
 
                     let changed = pad_state.decode(raw_msg);
 
-                    for (i, n) in changed {
+                    for &(i, n) in &changed {
                         let res = midi_for_pads.send_pad(pad_notes[i], n, n > 0);
                         if res.is_err() {
                             println!("{:?}", res);
+                        }
+                    }
+
+                    if mirror_leds && !changed.is_empty() {
+                        let mut led_guard =
+                            leds_for_pads.lock().unwrap_or_else(|err| err.into_inner());
+                        leds::mirror_pads(&mut led_guard, &changed);
+                        let mut writer = control_for_pads
+                            .lock()
+                            .unwrap_or_else(|err| err.into_inner());
+                        if let Err(err) = led_guard.flush(&mut *writer) {
+                            return Err(anyhow!("LED flush failed: {err:?}"));
                         }
                     }
                 }
