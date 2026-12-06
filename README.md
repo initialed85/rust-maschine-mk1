@@ -1,6 +1,6 @@
 # rust-maschine-mk1
 
-# status: working for pads, dials and buttons
+# status: working for pads, dials, buttons, LEDs and LCDs
 
 Some hacking to get an old Maschine Mk1 that [@lowaa](https://github.com/lowaa) gave me working on contemporary OSes- at least
 works on macOS at the moment but because it's using [boddlnagg/midir](https://github.com/boddlnagg/midir)
@@ -16,16 +16,16 @@ done the hard part of the reverse engineering already.
   - [DONE] Make the send A minor from A0
   - [DONE] Make them do polyphonic aftertouch
   - [TODO] Make them configurable
-  - [TODO] Something with the LED backlights
+  - [DONE] LED backlights (see [LEDs and displays](#leds-and-displays))
 - Dials
   - [DONE] Read / decode them
   - [DONE] Make them send MIDI CC messages
 - Buttons
   - [DONE] Read / decode them
   - [DONE] Make them send MIDI messages (note on/off on channel 3, see [MIDI mapping](#midi-mapping))
-  - [TODO] Something with the LED backlights
+  - [DONE] LED backlights (see [LEDs and displays](#leds-and-displays))
 - Displays
-  - [TODO] Make them do literally anything
+  - [DONE] Make them do literally anything (see [LEDs and displays](#leds-and-displays))
   - [TODO] Some kinda TUI abstraction?
 - Overall
   - [TODO] Change to some kind message-passing / channel-driven approach
@@ -47,6 +47,40 @@ cargo build --release && sudo target/debug/rust_maschine_mk1
 - Build + run the code
 - MIDI output named `rust-maschine-mk1-midi-out-virtual` should be created
   - I've just been using [Bespoke](https://www.bespokesynth.com/) but given it's a MIDI device, it should work with anything
+
+## LEDs and displays
+
+The MK1 has 16 pad LEDs, ~40 button LEDs, two display backlights and two
+255×64 monochrome LCDs. All of it is driven from userspace over the same USB
+interface as the input:
+
+- **LEDs** (`src/leds.rs`): a 62-slot brightness buffer (0–255 per slot),
+  ported from cabl. Pads map to slots in a zigzag (`slot = 15 - pad`);
+  buttons map by *name*, because cabl's `Button` and `Led` enums are in
+  different orders (e.g. the group buttons run backwards between them).
+  Changed slots are pushed as two 31-byte blocks with `{0x0C, offset}`
+  headers to the control endpoint (`0x01`); unchanged groups are skipped.
+  Slot 58 is the display backlight (cabl's default is `0x5C`).
+- **Displays** (`src/display.rs`): two 10880-byte framebuffers (255×64,
+  5 bits per pixel, 3 pixels per 2 bytes, *inverted* — `0xFF` is black,
+  `0x00` is white). cabl's `initDisplay` register sequence and `sendFrame`
+  22-chunk framing are ported over and written to the display endpoint
+  (`0x08`).
+
+To see it work on real hardware:
+
+```shell
+sudo target/release/rust_maschine_mk1 --test-hardware
+```
+
+That runs the normal bridge plus a demo loop: a four-pad chase window on the
+pad LEDs, the group buttons rotating, a block sweeping across display 0 and
+a bar sweeping down display 1.
+
+One gotcha worth knowing: the control-endpoint heartbeat (`{0x0B, 0xFF, 0x02,
+0x05}` every 10 ms) needs an explicit `flush()` — nusb buffers small writes
+into 512-byte transfers, so without it the heartbeat (and any small LED
+block) never actually reaches the device.
 
 ## MIDI mapping
 
