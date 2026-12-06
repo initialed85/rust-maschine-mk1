@@ -20,6 +20,7 @@ use usb::{find_and_open_device, setup_device};
 fn main() -> Result<()> {
     let test_hardware = std::env::args().any(|arg| arg == "--test-hardware");
     let display_probe = std::env::args().any(|arg| arg == "--display-probe");
+    let button_levels = std::env::args().any(|arg| arg == "--button-levels");
 
     // a minor starting at A0
     // i = pad = delta
@@ -111,6 +112,7 @@ fn main() -> Result<()> {
     let buttons_and_dials_reader_thread = thread::spawn(move || -> Result<()> {
         let mut dial_state = DialState::new();
         let mut last_buttons = [false; 42];
+        let levels = button_levels;
 
         loop {
             thread::sleep(Duration::from_millis(1));
@@ -120,6 +122,15 @@ fn main() -> Result<()> {
             match buttons_and_dials_reader.read(&mut read_buf) {
                 Ok(n) => {
                     let raw_msg = &read_buf[0..n];
+
+                    if levels {
+                        println!(
+                            "{} | raw len {} {:02x?}",
+                            chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.f %z"),
+                            raw_msg.len(),
+                            raw_msg
+                        );
+                    }
 
                     // not sure what this message is- heartbeat maybe?
                     if raw_msg.len() <= 1 {
@@ -132,6 +143,13 @@ fn main() -> Result<()> {
 
                     if raw_msg.len() == 8 && raw_msg.last() != Some(&0) {
                         if let Some(buttons) = decoder::decode_buttons(raw_msg) {
+                            if levels {
+                                for (i, &level) in buttons.iter().enumerate() {
+                                    if level != last_buttons[i] {
+                                        println!("btn {i}: {level}");
+                                    }
+                                }
+                            }
                             // edge-triggered: only emit on press/release transitions
                             for (index, pressed) in decoder::button_edges(&buttons, &last_buttons) {
                                 let res = midi_for_buttons_dials.send_button_note(index, pressed);
