@@ -6,13 +6,13 @@ use std::{
     time::Duration,
 };
 
-mod usb;
-mod midi;
 mod decoder;
+mod midi;
+mod usb;
 
+use decoder::{DialState, PadState};
 use midi::MidiManager;
 use usb::{find_and_open_device, setup_device};
-use decoder::{DialState, PadState};
 
 fn main() -> Result<()> {
     // a minor starting at A0
@@ -75,7 +75,7 @@ fn main() -> Result<()> {
 
     let mut buttons_and_dials_reader = endpoints.buttons_and_dials_reader;
     let midi_for_buttons_dials = midi_manager.clone();
-    
+
     let buttons_and_dials_reader_thread = thread::spawn(move || -> Result<()> {
         let mut dial_state = DialState::new();
 
@@ -130,7 +130,7 @@ fn main() -> Result<()> {
 
     let mut pads_reader = endpoints.pads_reader;
     let midi_for_pads = midi_manager.clone();
-    
+
     let pads_reader_thread = thread::spawn(move || -> Result<()> {
         let mut pad_state = PadState::new();
 
@@ -138,7 +138,7 @@ fn main() -> Result<()> {
             thread::sleep(Duration::from_millis(1));
 
             let mut read_buf: Vec<u8> = vec![0; 512];
-            
+
             match pads_reader.read(&mut read_buf) {
                 Ok(n) => {
                     let raw_msg = &read_buf[0..n];

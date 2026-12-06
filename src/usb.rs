@@ -4,9 +4,10 @@
 
 use anyhow::{Context, Result};
 use nusb::{
-    ErrorKind, MaybeFuture, list_devices,
-    transfer::{Bulk, In, Out},
+    ErrorKind, MaybeFuture,
     io::{EndpointRead, EndpointWrite},
+    list_devices,
+    transfer::{Bulk, In, Out},
 };
 use std::time::Duration;
 
@@ -90,7 +91,7 @@ pub fn find_and_open_device() -> Result<nusb::Device> {
         .wait()?
         .find(|dev| dev.vendor_id() == MASCHINE_MK1_VID && dev.product_id() == MASCHINE_MK1_PID)
         .context("failed to find device")?;
-    
+
     println!("device_info: {:?}", device_info);
     println!();
 
