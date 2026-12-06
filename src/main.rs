@@ -159,7 +159,7 @@ fn main() -> Result<()> {
                     // handle buttons input
                     //
 
-                    if raw_msg.len() == 8 && raw_msg.last() != Some(&0) {
+                    if raw_msg.len() == 8 {
                         if let Some(buttons) = decoder::decode_buttons(raw_msg) {
                             if levels {
                                 for (i, &level) in buttons.iter().enumerate() {
