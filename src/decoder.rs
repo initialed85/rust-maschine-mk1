@@ -36,6 +36,32 @@ pub fn decode_buttons(raw: &[u8]) -> Option<[bool; 42]> {
     Some(buttons)
 }
 
+/// Compute press/release edges between the current and previous button states.
+///
+/// Returns `(index, new_state)` for every button whose state changed, where
+/// `new_state` is `true` for a press (released -> pressed) and `false` for a
+/// release (pressed -> released). Buttons that did not change are omitted, so
+/// this is edge-triggered rather than level-triggered.
+///
+/// Panics if the two slices differ in length.
+pub fn button_edges(current: &[bool], previous: &[bool]) -> Vec<(usize, bool)> {
+    assert_eq!(
+        current.len(),
+        previous.len(),
+        "button state length mismatch: {} vs {}",
+        current.len(),
+        previous.len()
+    );
+
+    let mut edges = Vec::new();
+    for (i, &cur) in current.iter().enumerate() {
+        if cur != previous[i] {
+            edges.push((i, cur));
+        }
+    }
+    edges
+}
+
 /// State for dial angle tracking and accumulation.
 #[derive(Debug, Clone)]
 pub struct DialState {
@@ -221,6 +247,43 @@ mod tests {
         assert!(buttons[0]);
         assert!(buttons[1]);
         assert!(!buttons[2]);
+    }
+
+    #[test]
+    fn test_button_edges_no_change() {
+        let state = [false; 42];
+        assert!(button_edges(&state, &state).is_empty());
+
+        let mut pressed = [false; 42];
+        pressed[7] = true;
+        assert!(button_edges(&pressed, &pressed).is_empty());
+    }
+
+    #[test]
+    fn test_button_edges_press_and_release() {
+        let previous = [false; 42];
+        let mut current = [false; 42];
+
+        // press buttons 5 and 41
+        current[5] = true;
+        current[41] = true;
+        let edges = button_edges(&current, &previous);
+        assert_eq!(edges, vec![(5, true), (41, true)]);
+
+        // now release button 5 (keep 41 pressed)
+        let previous = current;
+        let mut current = previous;
+        current[5] = false;
+        let edges = button_edges(&current, &previous);
+        assert_eq!(edges, vec![(5, false)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "button state length mismatch")]
+    fn test_button_edges_length_mismatch_panics() {
+        let current = [false; 42];
+        let previous = [false; 41];
+        button_edges(&current, &previous);
     }
 
     #[test]

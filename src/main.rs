@@ -78,6 +78,7 @@ fn main() -> Result<()> {
 
     let buttons_and_dials_reader_thread = thread::spawn(move || -> Result<()> {
         let mut dial_state = DialState::new();
+        let mut last_buttons = [false; 42];
 
         loop {
             thread::sleep(Duration::from_millis(1));
@@ -98,9 +99,15 @@ fn main() -> Result<()> {
                     //
 
                     if raw_msg.len() == 8 && raw_msg.last() != Some(&0) {
-                        if let Some(_buttons) = decoder::decode_buttons(raw_msg) {
-                            // Buttons decoded but not yet used for MIDI
-                            // TODO: send MIDI CC for buttons
+                        if let Some(buttons) = decoder::decode_buttons(raw_msg) {
+                            // edge-triggered: only emit on press/release transitions
+                            for (index, pressed) in decoder::button_edges(&buttons, &last_buttons) {
+                                let res = midi_for_buttons_dials.send_button_note(index, pressed);
+                                if res.is_err() {
+                                    println!("{:?}", res);
+                                }
+                            }
+                            last_buttons = buttons;
                         }
                     }
 
