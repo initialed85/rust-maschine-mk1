@@ -6,12 +6,17 @@
 /// Decode a button message (8 bytes, each byte is a bitmask).
 ///
 /// Returns a 42-element array of button states (true = pressed).
-/// Indices 0-7 of the raw message are framing bytes and are skipped.
-/// Indices 50+ are reserved and are skipped.
+/// Indices 0-7 of the raw message are framing bytes and are skipped,
+/// as are indices 50+ (bit 6 of byte 6 and all of byte 7); the device
+/// ignores them. Keepalive reports are all-zero and decode to an
+/// all-false bitmap, which the edge computation downstream drops.
 ///
-/// Returns `None` if the message is invalid (wrong length or last byte is zero).
+/// Returns `None` only if the message is the wrong length. (An earlier
+/// version also rejected reports whose last byte was zero, on the theory
+/// that meant "empty"; in reality byte 7 is zero on ordinary reports and
+/// that guard dropped every real press but the occasional 0x07-ending one.)
 pub fn decode_buttons(raw: &[u8]) -> Option<[bool; 42]> {
-    if raw.len() != 8 || raw.last() == Some(&0) {
+    if raw.len() != 8 {
         return None;
     }
 
@@ -212,8 +217,20 @@ mod tests {
 
     #[test]
     fn test_decode_buttons_empty() {
+        // Keepalive / no-button reports are all-zero and decode to an
+        // all-false bitmap rather than None; edges drop them downstream.
         let raw = [0u8; 8];
-        assert!(decode_buttons(&raw).is_none());
+        let buttons = decode_buttons(&raw).unwrap();
+        assert!(!buttons.iter().any(|&b| b));
+    }
+
+    #[test]
+    fn test_decode_buttons_reserved_bits_ignored() {
+        // Byte 6 carries a reserved bit (0x40) on ordinary reports; it must
+        // not surface as a button, and must not make the report invalid.
+        let raw = [4, 0, 0, 0, 0, 0, 0x40, 0];
+        let buttons = decode_buttons(&raw).unwrap();
+        assert!(!buttons.iter().any(|&b| b));
     }
 
     #[test]
