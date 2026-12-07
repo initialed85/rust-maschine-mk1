@@ -99,6 +99,18 @@ One gotcha worth knowing: the control-endpoint heartbeat (`{0x0B, 0xFF, 0x02,
 into 512-byte transfers, so without it the heartbeat (and any small LED
 block) never actually reaches the device.
 
+In plain bridge mode the bridge also *mirrors* input state onto the LEDs:
+pad brightness tracks pressure (MIDI velocity 0–127 scaled to the LED's
+0–255), and each button lights while its bit is set in the type-0x04 report
+bitmap. Hardware check (2026-12-07): the MK1 reports that bitmap **momentary**
+— play does not latch in firmware no matter how long it is held — so
+"lit while the bit is set" is exact, and host-driven toggle feedback (the
+Push-style convention) stays phase 2. Writes are rate-limited to 50 Hz with
+latest-state coalescing: pressure pads stream velocity reports, and flushing
+every one floods EP 0x01 while the firmware renders, which made pad
+light-up lag the hand. `MASCHINE_LED_TRACE=1` logs report arrivals and flush
+durations to stderr for latency diagnosis.
+
 ## MIDI mapping
 
 All output goes to the single virtual port `rust-maschine-mk1-midi-out-virtual`. The three
@@ -182,20 +194,35 @@ already-free interface and work immediately).
 
 ## Troubleshooting: control endpoint (0x01 OUT) writes time out
 
-Failure signature: every bulk write to the control endpoint (0x01 OUT) times out — heartbeat
-and LED flush fail from the first second even idle — while the display endpoint (0x08 OUT)
-and both IN endpoints (0x81, 0x84) keep working. Observed 2026-12-06/07; it survived a device
-replug, a different physical port and a full host reboot, so on a clean host the wedge is in
-the device's firmware, not the host or this code.
+Failure signature: bulk writes to the control endpoint (0x01 OUT) time out —
+heartbeat and LED flush fail — while the display endpoint (0x08 OUT) and both
+IN endpoints (0x81, 0x84) keep working. The wedge is **transient**: it lasts
+minutes and self-recovers as the host controller drains, which is why runs
+kept appearing to contradict each other (single-shot writes fine, streams
+wedged, "≥8 B is dead" until it wasn't).
 
-Diagnosis: `cargo run -- --ep1-test` writes a ladder of buffers (4 B … 512 B, different head
-bytes) to 0x01 and prints ok/timeout plus elapsed time per case. `MASCHINE_WRITE_TIMEOUT_MS`
-overrides the 10 ms write timeout (e.g. `MASCHINE_WRITE_TIMEOUT_MS=5000 sudo -E cargo run --
---ep1-test`) to tell "slow" from "never".
+Root cause (found 2026-12-07, fixed in the same tree): nusb does **not**
+cancel a transfer that times out, and `flush()` submits unconditionally. The
+original 10 ms write timeout therefore left a stale URB in the controller
+queue on every transient device-busy spike; the 100 Hz heartbeat and LED
+flushes piled more on top, the firmware's OUT parser desynced and NAK'd
+everything, and the endpoint stayed wedged until the controller gave up on
+the queue. Before the refactor that introduced the 10 ms timeout there was
+no timeout at all, which is why this never happened for weeks.
 
-If the whole ladder times out on a freshly rebooted host with nothing else touching the device,
-the device's EP 0x01 OUT consumer is hung. Recovery is a long power-off (unplug for several
-minutes), failing that a firmware reflash via the Maschine software.
+What the code does now:
+
+- default write timeout 500 ms (healthy writes are ~60 µs; device busy spikes
+  reach a few hundred ms), overridable with `MASCHINE_WRITE_TIMEOUT_MS`
+- the heartbeat backs off to ~5 Hz while a write is failing, so stale URBs
+  cannot pile up faster than they drain
+- a failed LED flush no longer kills the bridge; MIDI keeps flowing
+
+Diagnosis if it still happens: `--ep1-test` writes a ladder of buffers
+(4 B … 512 B, different head bytes) to 0x01 and prints ok/timeout plus
+elapsed time per case (`EP1_CASE=N` for a single case). A wedge that
+self-recovers within minutes is the stale-URB signature; a wedge that
+survives a device power-cycle would point elsewhere.
 
 ## Iterating
 

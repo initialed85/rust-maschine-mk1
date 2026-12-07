@@ -211,10 +211,12 @@ pub fn mirror_buttons(leds: &mut LedController, buttons: &[bool; 42]) {
     }
 }
 
-/// MVP state mirroring for pads: brightness tracks pressure (0–255 as
-/// produced by `PadState::decode`); 0 = released = dark.
+/// MVP state mirroring for pads: brightness tracks pressure; 0 = released =
+/// dark. `PadState::decode` yields MIDI velocity (0-127); LED bytes are
+/// 0-255, so scale up rather than capping pads at half brightness.
 pub fn mirror_pads(leds: &mut LedController, changed: &[(usize, u8)]) {
-    for &(pad, brightness) in changed {
+    for &(pad, midi_velocity) in changed {
+        let brightness = ((midi_velocity as u32 * 255 + 63) / 127).min(255) as u8;
         leds.set_pad(pad as u8, brightness);
     }
 }
@@ -551,13 +553,14 @@ mod tests {
     #[test]
     fn mirror_pads_tracks_pressure() {
         let mut leds = LedController::new();
-        mirror_pads(&mut leds, &[(0, 100), (15, 42)]);
-        assert_eq!(leds.pad_brightness(0), Some(100));
-        assert_eq!(leds.pad_brightness(15), Some(42));
+        // MIDI velocity 0-127 scaled to LED 0-255.
+        mirror_pads(&mut leds, &[(0, 127), (15, 64)]);
+        assert_eq!(leds.pad_brightness(0), Some(255));
+        assert_eq!(leds.pad_brightness(15), Some(129));
 
         // Release: pressure 0 darkens the pad.
         mirror_pads(&mut leds, &[(0, 0)]);
         assert_eq!(leds.pad_brightness(0), Some(0));
-        assert_eq!(leds.pad_brightness(15), Some(42));
+        assert_eq!(leds.pad_brightness(15), Some(129));
     }
 }

@@ -17,6 +17,20 @@ use decoder::{DialState, PadState};
 use midi::MidiManager;
 use usb::{find_and_open_device, setup_device};
 
+/// Mirror-mode LED writes are rate-limited: pressure pads stream velocity
+/// reports and the firmware renders on receipt, so flushing every report
+/// floods EP 0x01 OUT and makes pad light-up lag behind the hand. LED state
+/// is always applied; skipped flushes coalesce into the next due write.
+const LED_FLUSH_MIN_INTERVAL: Duration = Duration::from_millis(20);
+
+static LED_TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// `MASCHINE_LED_TRACE=1` logs pad report arrivals and LED flush durations
+/// to stderr for latency diagnosis.
+fn led_trace_enabled() -> bool {
+    *LED_TRACE.get_or_init(|| std::env::var("MASCHINE_LED_TRACE").is_ok())
+}
+
 fn main() -> Result<()> {
     let test_hardware = std::env::args().any(|arg| arg == "--test-hardware");
     let display_probe = std::env::args().any(|arg| arg == "--display-probe");
@@ -186,6 +200,8 @@ fn main() -> Result<()> {
         let mut dial_state = DialState::new();
         let mut last_buttons = [false; 42];
         let levels = button_levels;
+        let t_start = std::time::Instant::now();
+        let mut last_led_flush: Option<std::time::Instant> = None;
 
         loop {
             thread::sleep(Duration::from_millis(1));
@@ -237,14 +253,28 @@ fn main() -> Result<()> {
                                     .lock()
                                     .unwrap_or_else(|err| err.into_inner());
                                 leds::mirror_buttons(&mut led_guard, &buttons);
-                                let mut writer = control_for_buttons
-                                    .lock()
-                                    .unwrap_or_else(|err| err.into_inner());
-                                if let Err(err) = led_guard.flush(&mut *writer) {
-                                    // LEDs are best-effort in mirror mode: a
-                                    // wedged control endpoint must not take
-                                    // the MIDI bridge down with it.
-                                    println!("LED flush failed: {err:?}");
+                                let now = std::time::Instant::now();
+                                if last_led_flush.map_or(true, |t| {
+                                    now.duration_since(t) >= LED_FLUSH_MIN_INTERVAL
+                                }) {
+                                    last_led_flush = Some(now);
+                                    let flush_start = std::time::Instant::now();
+                                    let mut writer = control_for_buttons
+                                        .lock()
+                                        .unwrap_or_else(|err| err.into_inner());
+                                    if let Err(err) = led_guard.flush(&mut *writer) {
+                                        // LEDs are best-effort in mirror mode: a
+                                        // wedged control endpoint must not take
+                                        // the MIDI bridge down with it.
+                                        println!("LED flush failed: {err:?}");
+                                    }
+                                    if led_trace_enabled() {
+                                        eprintln!(
+                                            "led_flush(btn) +{:.1}ms took={:.1}ms",
+                                            t_start.elapsed().as_secs_f64() * 1000.0,
+                                            flush_start.elapsed().as_secs_f64() * 1000.0
+                                        );
+                                    }
                                 }
                             }
                         }
@@ -279,6 +309,8 @@ fn main() -> Result<()> {
 
     let pads_reader_thread = thread::spawn(move || -> Result<()> {
         let mut pad_state = PadState::new();
+        let t_start = std::time::Instant::now();
+        let mut last_led_flush: Option<std::time::Instant> = None;
 
         loop {
             thread::sleep(Duration::from_millis(1));
@@ -299,14 +331,38 @@ fn main() -> Result<()> {
                     }
 
                     if mirror_leds && !changed.is_empty() {
+                        if led_trace_enabled() {
+                            eprintln!(
+                                "pad_report +{:.1}ms changed={:?}",
+                                t_start.elapsed().as_secs_f64() * 1000.0,
+                                changed
+                            );
+                        }
                         let mut led_guard =
                             leds_for_pads.lock().unwrap_or_else(|err| err.into_inner());
                         leds::mirror_pads(&mut led_guard, &changed);
-                        let mut writer = control_for_pads
-                            .lock()
-                            .unwrap_or_else(|err| err.into_inner());
-                        if let Err(err) = led_guard.flush(&mut *writer) {
-                            println!("LED flush failed: {err:?}");
+                        // Rate-limit writes (see LED_FLUSH_MIN_INTERVAL):
+                        // state is always applied above; a skipped flush
+                        // coalesces into the next due one.
+                        let now = std::time::Instant::now();
+                        if last_led_flush
+                            .map_or(true, |t| now.duration_since(t) >= LED_FLUSH_MIN_INTERVAL)
+                        {
+                            last_led_flush = Some(now);
+                            let flush_start = std::time::Instant::now();
+                            let mut writer = control_for_pads
+                                .lock()
+                                .unwrap_or_else(|err| err.into_inner());
+                            if let Err(err) = led_guard.flush(&mut *writer) {
+                                println!("LED flush failed: {err:?}");
+                            }
+                            if led_trace_enabled() {
+                                eprintln!(
+                                    "led_flush(pad) +{:.1}ms took={:.1}ms",
+                                    t_start.elapsed().as_secs_f64() * 1000.0,
+                                    flush_start.elapsed().as_secs_f64() * 1000.0
+                                );
+                            }
                         }
                     }
                 }
