@@ -180,6 +180,23 @@ abnormal exit the kernel driver stays detached, so the Maschine won't behave as 
 caiaq audio device until you replug it (or just run the bridge again — it will claim the
 already-free interface and work immediately).
 
+## Troubleshooting: control endpoint (0x01 OUT) writes time out
+
+Failure signature: every bulk write to the control endpoint (0x01 OUT) times out — heartbeat
+and LED flush fail from the first second even idle — while the display endpoint (0x08 OUT)
+and both IN endpoints (0x81, 0x84) keep working. Observed 2026-12-06/07; it survived a device
+replug, a different physical port and a full host reboot, so on a clean host the wedge is in
+the device's firmware, not the host or this code.
+
+Diagnosis: `cargo run -- --ep1-test` writes a ladder of buffers (4 B … 512 B, different head
+bytes) to 0x01 and prints ok/timeout plus elapsed time per case. `MASCHINE_WRITE_TIMEOUT_MS`
+overrides the 10 ms write timeout (e.g. `MASCHINE_WRITE_TIMEOUT_MS=5000 sudo -E cargo run --
+--ep1-test`) to tell "slow" from "never".
+
+If the whole ladder times out on a freshly rebooted host with nothing else touching the device,
+the device's EP 0x01 OUT consumer is hung. Recovery is a long power-off (unplug for several
+minutes), failing that a firmware reflash via the Maschine software.
+
 ## Iterating
 
 I normally run two shells:

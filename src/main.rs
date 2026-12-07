@@ -20,6 +20,7 @@ use usb::{find_and_open_device, setup_device};
 fn main() -> Result<()> {
     let test_hardware = std::env::args().any(|arg| arg == "--test-hardware");
     let display_probe = std::env::args().any(|arg| arg == "--display-probe");
+    let ep1_test = std::env::args().any(|arg| arg == "--ep1-test");
     let button_levels = std::env::args().any(|arg| arg == "--button-levels");
 
     // a minor starting at A0
@@ -66,6 +67,50 @@ fn main() -> Result<()> {
     //
 
     let control_writer = Arc::new(Mutex::new(endpoints.control_writer));
+
+    if ep1_test {
+        // Debug: which writes does the control endpoint (0x01 OUT) complete?
+        // Vary length and content separately to tell a length threshold from
+        // a wedged command parser. The heartbeat (4 bytes, 0x0B) is known to
+        // complete; the LED block (33 bytes, 0x0C) is known to hang.
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("heartbeat-4B-0x0B", vec![0x0B, 0xFF, 0x02, 0x05]),
+            ("zeros-4B", vec![0, 0, 0, 0]),
+            ("zeros-8B", vec![0; 8]),
+            ("zeros-32B", vec![0; 32]),
+            ("zeros-33B", vec![0; 33]),
+            ("zeros-34B", vec![0; 34]),
+            ("zeros-64B", vec![0; 64]),
+            ("zeros-512B", vec![0; 512]),
+            ("ledblock-33B-0x0C", {
+                let mut v = vec![0x0C, 0x00];
+                v.extend(std::iter::repeat(0x10).take(31));
+                v
+            }),
+            ("zeros-33B-0x0B-head", {
+                let mut v = vec![0x0B];
+                v.extend(std::iter::repeat(0).take(32));
+                v
+            }),
+            ("0x0C-4B", vec![0x0C, 0, 0, 0]),
+        ];
+        for (name, buf) in &cases {
+            let mut writer = control_writer.lock().unwrap_or_else(|err| err.into_inner());
+            let start = std::time::Instant::now();
+            let res = writer.write_all(buf).and_then(|_| writer.flush());
+            let elapsed = start.elapsed();
+            match res {
+                Ok(()) => println!("ep1_test: {name} ({}B) => ok in {elapsed:?}", buf.len()),
+                Err(err) => println!(
+                    "ep1_test: {name} ({}B) => {err:?} after {elapsed:?}",
+                    buf.len()
+                ),
+            }
+            drop(writer);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        return Ok(());
+    }
 
     //
     // LED state mirroring (plain bridge mode only): pad pressure and the

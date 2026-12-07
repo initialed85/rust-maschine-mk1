@@ -86,6 +86,13 @@ pub struct MaschineEndpoints {
 }
 
 /// Find and open the Maschine MK1 device.
+fn write_timeout_ms() -> u64 {
+    std::env::var("MASCHINE_WRITE_TIMEOUT_MS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(10)
+}
+
 pub fn find_and_open_device() -> Result<nusb::Device> {
     let device_info = list_devices()
         .wait()?
@@ -128,14 +135,14 @@ pub fn setup_device(device: &nusb::Device) -> Result<MaschineEndpoints> {
         .endpoint::<Bulk, Out>(0x01)
         .context("failed to get control writer")?
         .writer(512)
-        .with_write_timeout(Duration::from_millis(10))
+        .with_write_timeout(Duration::from_millis(write_timeout_ms()))
         .with_num_transfers(1);
 
     let display_writer = claimed_interface
         .endpoint::<Bulk, Out>(0x08)
         .context("failed to get display writer")?
         .writer(512)
-        .with_write_timeout(Duration::from_millis(10))
+        .with_write_timeout(Duration::from_millis(write_timeout_ms()))
         .with_num_transfers(1);
 
     let buttons_and_dials_reader = claimed_interface
