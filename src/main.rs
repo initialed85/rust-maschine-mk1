@@ -94,7 +94,11 @@ fn main() -> Result<()> {
             }),
             ("0x0C-4B", vec![0x0C, 0, 0, 0]),
         ];
-        for (name, buf) in &cases {
+        let only: Option<usize> = std::env::var("EP1_CASE").ok().and_then(|v| v.parse().ok());
+        for (idx, (name, buf)) in cases.iter().enumerate() {
+            if only != Some(idx) && only.is_some() {
+                continue;
+            }
             let mut writer = control_writer.lock().unwrap_or_else(|err| err.into_inner());
             let start = std::time::Instant::now();
             let res = writer.write_all(buf).and_then(|_| writer.flush());
@@ -145,22 +149,28 @@ fn main() -> Result<()> {
                 let mut writer = heartbeat_control
                     .lock()
                     .unwrap_or_else(|err| err.into_inner());
+                let mut failed = false;
                 match writer.write_all(&buf) {
                     Ok(()) => {
                         // nusb buffers small writes into 512-byte transfers;
                         // without this flush the heartbeat would never reach
                         // the device.
                         if let Err(err) = writer.flush() {
-                            println!("control_writer; err: {:?}", err)
+                            println!("control_writer; err: {:?}", err);
+                            failed = true;
                         }
                     }
                     Err(err) => {
-                        println!("control_writer; err: {:?}", err)
+                        println!("control_writer; err: {:?}", err);
+                        failed = true;
                     }
                 }
                 drop(writer);
 
-                thread::sleep(Duration::from_millis(10));
+                // A timed-out transfer is not cancelled by nusb and keeps the
+                // endpoint busy; back off to ~5 Hz while failing so stale URBs
+                // cannot pile up faster than the controller drains them.
+                thread::sleep(Duration::from_millis(if failed { 200 } else { 10 }));
             }
         }))
     };
@@ -231,7 +241,10 @@ fn main() -> Result<()> {
                                     .lock()
                                     .unwrap_or_else(|err| err.into_inner());
                                 if let Err(err) = led_guard.flush(&mut *writer) {
-                                    return Err(anyhow!("LED flush failed: {err:?}"));
+                                    // LEDs are best-effort in mirror mode: a
+                                    // wedged control endpoint must not take
+                                    // the MIDI bridge down with it.
+                                    println!("LED flush failed: {err:?}");
                                 }
                             }
                         }
@@ -293,7 +306,7 @@ fn main() -> Result<()> {
                             .lock()
                             .unwrap_or_else(|err| err.into_inner());
                         if let Err(err) = led_guard.flush(&mut *writer) {
-                            return Err(anyhow!("LED flush failed: {err:?}"));
+                            println!("LED flush failed: {err:?}");
                         }
                     }
                 }
