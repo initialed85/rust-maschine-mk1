@@ -85,6 +85,23 @@ pub struct MaschineEndpoints {
     pub pads_reader: EndpointRead<Bulk>,
 }
 
+/// Control-endpoint write timeout.
+///
+/// Healthy bulk OUT transfers to this device complete in tens of microseconds;
+/// the device does go busy for hundreds of milliseconds occasionally (LED
+/// rendering, etc). nusb does **not** cancel a transfer that times out (see
+/// `EndpointWrite::set_write_timeout` docs), and `flush()` submits unconditionally,
+/// so too-tight a timeout leaves stale URBs in the controller queue: they pile up
+/// under a periodic writer and wedge EP 0x01 OUT for minutes. 500 ms is a ~1000x
+/// margin over healthy writes while still flagging a genuinely wedged endpoint.
+/// Override with `MASCHINE_WRITE_TIMEOUT_MS`.
+fn write_timeout_ms() -> u64 {
+    std::env::var("MASCHINE_WRITE_TIMEOUT_MS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(500)
+}
+
 /// Find and open the Maschine MK1 device.
 pub fn find_and_open_device() -> Result<nusb::Device> {
     let device_info = list_devices()
@@ -128,14 +145,14 @@ pub fn setup_device(device: &nusb::Device) -> Result<MaschineEndpoints> {
         .endpoint::<Bulk, Out>(0x01)
         .context("failed to get control writer")?
         .writer(512)
-        .with_write_timeout(Duration::from_millis(10))
+        .with_write_timeout(Duration::from_millis(write_timeout_ms()))
         .with_num_transfers(1);
 
     let display_writer = claimed_interface
         .endpoint::<Bulk, Out>(0x08)
         .context("failed to get display writer")?
         .writer(512)
-        .with_write_timeout(Duration::from_millis(10))
+        .with_write_timeout(Duration::from_millis(write_timeout_ms()))
         .with_num_transfers(1);
 
     let buttons_and_dials_reader = claimed_interface

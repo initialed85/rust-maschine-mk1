@@ -143,6 +143,84 @@ pub fn pad_slot(pad: u8) -> Option<usize> {
     }
 }
 
+/// cabl's `MaschineMK1::Button` names in decoded-index order (0–41), as
+/// transcribed from the README mapping table (which is itself 1:1 with
+/// cabl's reverse-engineered enum). Index 8 is a gap in cabl's mapping:
+/// no named button, and it should never fire.
+pub const BUTTON_BY_INDEX: [Option<Button>; 42] = [
+    Some(Button::Mute),
+    Some(Button::Solo),
+    Some(Button::Select),
+    Some(Button::Duplicate),
+    Some(Button::Navigate),
+    Some(Button::Keyboard),
+    Some(Button::Pattern),
+    Some(Button::Scene),
+    None,
+    Some(Button::Rec),
+    Some(Button::Erase),
+    Some(Button::Shift),
+    Some(Button::Grid),
+    Some(Button::TransportRight),
+    Some(Button::TransportLeft),
+    Some(Button::Loop),
+    Some(Button::GroupE),
+    Some(Button::GroupF),
+    Some(Button::GroupG),
+    Some(Button::GroupH),
+    Some(Button::GroupD),
+    Some(Button::GroupC),
+    Some(Button::GroupB),
+    Some(Button::GroupA),
+    Some(Button::Control),
+    Some(Button::Browse),
+    Some(Button::BrowseLeft),
+    Some(Button::Snap),
+    Some(Button::AutoWrite),
+    Some(Button::BrowseRight),
+    Some(Button::Sampling),
+    Some(Button::Step),
+    Some(Button::DisplayButton8),
+    Some(Button::DisplayButton7),
+    Some(Button::DisplayButton6),
+    Some(Button::DisplayButton5),
+    Some(Button::DisplayButton4),
+    Some(Button::DisplayButton3),
+    Some(Button::DisplayButton2),
+    Some(Button::DisplayButton1),
+    Some(Button::NoteRepeat),
+    Some(Button::Play),
+];
+
+/// The named button for a decoded index, or `None` for gaps (index 8)
+/// and out-of-range indices.
+pub fn button_by_index(index: usize) -> Option<Button> {
+    BUTTON_BY_INDEX.get(index).copied().flatten()
+}
+
+/// MVP state mirroring: light every mapped button whose bit is set and
+/// extinguish the rest. Under the momentary assumption the bitmap level
+/// *is* "pressed", so this is correct for momentary buttons by
+/// construction; a firmware-latched toggle would simply stay lit while
+/// latched, which is acceptable until host-sync lands.
+pub fn mirror_buttons(leds: &mut LedController, buttons: &[bool; 42]) {
+    for (index, &pressed) in buttons.iter().enumerate() {
+        if let Some(button) = button_by_index(index) {
+            leds.set_button(button, if pressed { 255 } else { 0 });
+        }
+    }
+}
+
+/// MVP state mirroring for pads: brightness tracks pressure; 0 = released =
+/// dark. `PadState::decode` yields MIDI velocity (0-127); LED bytes are
+/// 0-255, so scale up rather than capping pads at half brightness.
+pub fn mirror_pads(leds: &mut LedController, changed: &[(usize, u8)]) {
+    for &(pad, midi_velocity) in changed {
+        let brightness = ((midi_velocity as u32 * 255 + 63) / 127).min(255) as u8;
+        leds.set_pad(pad as u8, brightness);
+    }
+}
+
 /// LED state: cabl's 62-byte slot buffer plus its two dirty-group flags.
 ///
 /// Only changed slots are re-sent (cabl's `m_isDirtyLedGroup0/1`), so a
@@ -190,6 +268,12 @@ impl LedController {
     #[allow(dead_code)] // exercised by the tests
     pub fn pad_brightness(&self, pad: u8) -> Option<u8> {
         pad_slot(pad).map(|slot| self.slots[slot])
+    }
+
+    /// Current brightness of a button's LED, for tests/debug.
+    #[allow(dead_code)] // exercised by the tests
+    pub fn button_brightness(&self, button: Button) -> u8 {
+        self.slots[button_slot(button)]
     }
 
     fn set_slot(&mut self, slot: usize, brightness: u8) {
@@ -430,5 +514,53 @@ mod tests {
         let mut out: Vec<u8> = Vec::new();
         leds.flush(&mut out).unwrap();
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn button_by_index_matches_readme_table() {
+        // 41 of the 42 decoded indices are named; index 8 is cabl's gap.
+        assert_eq!(BUTTON_BY_INDEX.iter().filter(|b| b.is_some()).count(), 41);
+        assert_eq!(button_by_index(8), None);
+        assert_eq!(button_by_index(0), Some(Button::Mute));
+        assert_eq!(button_by_index(9), Some(Button::Rec));
+        assert_eq!(button_by_index(23), Some(Button::GroupA));
+        assert_eq!(button_by_index(26), Some(Button::BrowseLeft));
+        assert_eq!(button_by_index(41), Some(Button::Play));
+        assert_eq!(button_by_index(42), None);
+    }
+
+    #[test]
+    fn mirror_buttons_lights_set_bits_and_ignores_gaps() {
+        let mut leds = LedController::new();
+        let mut buttons = [false; 42];
+        buttons[41] = true; // Play
+        buttons[11] = true; // Shift
+        buttons[8] = true; // reserved gap: must not panic or light anything
+        mirror_buttons(&mut leds, &buttons);
+        assert_eq!(leds.button_brightness(Button::Play), 255);
+        assert_eq!(leds.button_brightness(Button::Shift), 255);
+        assert_eq!(leds.button_brightness(Button::Rec), 0);
+
+        // Release everything: all mapped buttons dark again.
+        buttons[41] = false;
+        buttons[11] = false;
+        buttons[8] = false;
+        mirror_buttons(&mut leds, &buttons);
+        assert_eq!(leds.button_brightness(Button::Play), 0);
+        assert_eq!(leds.button_brightness(Button::Shift), 0);
+    }
+
+    #[test]
+    fn mirror_pads_tracks_pressure() {
+        let mut leds = LedController::new();
+        // MIDI velocity 0-127 scaled to LED 0-255.
+        mirror_pads(&mut leds, &[(0, 127), (15, 64)]);
+        assert_eq!(leds.pad_brightness(0), Some(255));
+        assert_eq!(leds.pad_brightness(15), Some(129));
+
+        // Release: pressure 0 darkens the pad.
+        mirror_pads(&mut leds, &[(0, 0)]);
+        assert_eq!(leds.pad_brightness(0), Some(0));
+        assert_eq!(leds.pad_brightness(15), Some(129));
     }
 }
